@@ -442,6 +442,15 @@ class Engine:
             except Exception as e:
                 self.log(f"Couldn't read {self.index_path.name} ({e}); starting a fresh list.")
                 self.index = {}
+        # transcripts made with "Save files" off are remembered in the app's own data folder
+        self.hist_dir = Path(cfg.history_dir) if getattr(cfg, "history_dir", None) else None
+        self.history = {}
+        if self.hist_dir and (self.hist_dir / "history.csv").exists():
+            try:
+                with open(self.hist_dir / "history.csv", newline="", encoding="utf-8") as f:
+                    self.history = {r["video"]: r for r in _csv.DictReader(f) if r.get("video")}
+            except Exception:
+                self.history = {}
         self.legacy_done = set()
         legacy = self.out_root / DONE_LINKS_LEGACY
         if legacy.exists():
@@ -451,15 +460,21 @@ class Engine:
         if self.cfg.overwrite:
             return set()
         keys = {k for k, r in self.index.items() if r.get("transcript") and Path(r["transcript"]).exists()}
+        keys |= {k for k, r in self.history.items() if r.get("transcript") and Path(r["transcript"]).exists()}
         return keys | {k for k in self.legacy_done if k not in self.index or k in keys}
 
-    def save_index(self):
-        tmp = self.index_path.with_suffix(".tmp")
+    @staticmethod
+    def _write_csv(path: Path, rows):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
         with open(tmp, "w", newline="", encoding="utf-8") as f:
             w = _csv.DictWriter(f, fieldnames=INDEX_FIELDS, restval="", extrasaction="ignore")
             w.writeheader()
-            w.writerows(self.index.values())
-        os.replace(tmp, self.index_path)
+            w.writerows(rows)
+        os.replace(tmp, path)
+
+    def save_index(self):
+        self._write_csv(self.index_path, self.index.values())
 
     def get_whisper(self):
         if self.whisper_error:
@@ -511,7 +526,7 @@ class Engine:
 
     def emit_existing(self, key):
         """Show an already-done video's saved transcript (no download needed)."""
-        r = self.index.get(key)
+        r = self.index.get(key) or self.history.get(key)
         if not r:
             return False
         p = Path(r.get("transcript") or "")
@@ -521,7 +536,7 @@ class Engine:
             return False
         text = "\n".join(t for _, _, t in parse_subtitles(raw)) if p.suffix.lower() == ".srt" else raw.strip()
         self._emit(r.get("title") or p.stem, r.get("uploader", ""), r.get("url", ""), text,
-                   r.get("words", ""), "already transcribed — loaded from your saved file", existing=True)
+                   r.get("words", ""), "already transcribed — shown from earlier", existing=True)
         return True
 
     def record(self, key, base: Path, segs, source, lang, info: dict, video_path: str, fallback_uploader=""):
@@ -531,8 +546,21 @@ class Engine:
         self._emit(info.get("title") or base.name.replace(OUT_TAG, ""), uploader, info.get("url", ""),
                    text, words, source)
         if not self.save:
+            if self.hist_dir:               # remember it (and its text) without touching your folders
+                try:
+                    p = self.hist_dir / "texts" / f"{_safe(key, 90)}.txt"
+                    p.parent.mkdir(parents=True, exist_ok=True)
+                    p.write_text(text + "\n", encoding="utf-8")
+                    self.history[key] = {
+                        "video": key, "transcript": str(p), "source": source, "language": lang, "words": words,
+                        "date": time.strftime("%Y-%m-%d %H:%M"), "uploader": uploader,
+                        "upload_date": info.get("upload_date", ""), "title": info.get("title", ""),
+                        "url": info.get("url", "")}
+                    self._write_csv(self.hist_dir / "history.csv", self.history.values())
+                except OSError as e:
+                    self.log(f"  (couldn't remember this one: {e})")
             self.done += 1
-            self.log(f"  ✓ {words} words — {source} (shown in the app, not saved)")
+            self.log(f"  ✓ {words} words — {source} (shown in the app, not saved to your folder)")
             return
         files = write_outputs(segs, base, self.cfg.formats)
         self.index[key] = {
@@ -696,7 +724,7 @@ def _clean(msg):
     return re.sub(r"\x1b\[[0-9;]*m", "", str(msg)).replace("ERROR: ", "")
 
 
-def download_job(cfg, urls, log, progress, stop_event, on_result=None):
+def download_job(cfg, urls, log, progress, stop_event, on_result=None, inbox=None):
     """Download each link with yt-dlp and transcribe it — skipping, without any network request,
     every video that already has a transcript. Returns a summary dict incl. profiles found."""
     try:
@@ -738,9 +766,12 @@ def download_job(cfg, urls, log, progress, stop_event, on_result=None):
     if getattr(cfg, "browser", "none") not in ("", "none", None):
         base_opts["cookiesfrombrowser"] = (cfg.browser,)
 
-    try:
-        # 1) work out which videos the links point to
-        items, seen, direct = [], set(), set()
+    seen = set()
+    flat_opts = {**base_opts, "extract_flat": "in_playlist", "progress_hooks": []}
+
+    def resolve(url_list):
+        """Work out which videos the links point to. Returns [(url, key)] not done yet; shows done single links."""
+        found, direct = [], set()
 
         def add(url, key, is_direct=False):
             ident = key or url
@@ -748,10 +779,9 @@ def download_job(cfg, urls, log, progress, stop_event, on_result=None):
                 direct.add(ident)
             if ident not in seen:
                 seen.add(ident)
-                items.append((url, key))
-
-        with yt_dlp.YoutubeDL({**base_opts, "extract_flat": "in_playlist", "progress_hooks": []}) as ydl:
-            for u in urls:
+                found.append((url, key))
+        with yt_dlp.YoutubeDL(flat_opts) as ydl:
+            for u in url_list:
                 if stop_event.is_set():
                     break
                 if "/photo/" in u:                      # TikTok photo posts can't be transcribed
@@ -778,19 +808,32 @@ def download_job(cfg, urls, log, progress, stop_event, on_result=None):
                     log(f"{name}: {vids} videos on the profile")
                 elif r:
                     add(u, f"{r.get('extractor_key') or r.get('ie_key') or ''}:{r.get('id')}" if r.get("id") else None, True)
-
-        todo = [(u, k) for u, k in items if not (k and k in done)]
-        eng.skipped = len(items) - len(todo)
-        for u, k in items:                      # single links you pasted that are already done: show them anyway
+        todo_ = [(u, k) for u, k in found if not (k and k in done)]
+        eng.skipped += len(found) - len(todo_)
+        for u, k in found:
             if k and k in done and k in direct:
                 eng.emit_existing(k)
-        log(f"{len(items)} video(s): {eng.skipped} already transcribed (skipped), {len(todo)} to do.")
+        log(f"{len(found)} video(s): {len(found) - len(todo_)} already transcribed (skipped), {len(todo_)} to do.")
+        return todo_
+
+    def drain_inbox():
+        got = []
+        while inbox is not None:
+            try:
+                got.extend(inbox.get_nowait())
+            except Exception:
+                break
+        return got
+
+    try:
+        todo = resolve(urls)
         cur["n"] = len(todo)
 
         # 2) download the next few videos in parallel while the current one is transcribed
+        from collections import deque
         from concurrent.futures import ThreadPoolExecutor
 
-        def fetch(i, url, k):
+        def fetch(seq, url, k):
             """Runs in a download thread: reads the video's details and downloads captions / audio / video."""
             if stop_event.is_set():
                 raise Stopped
@@ -798,12 +841,12 @@ def download_job(cfg, urls, log, progress, stop_event, on_result=None):
             def hook(d):
                 if stop_event.is_set():
                     raise Stopped
-                if i == cur["i"] and d.get("status") == "downloading":
+                if seq == cur.get("seq") and d.get("status") == "downloading":
                     tot = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
                     if tot:
-                        progress(i, cur["n"], cur["name"] + "  (downloading)", d.get("downloaded_bytes", 0) / tot)
+                        progress(cur["i"], cur["n"], cur["name"] + "  (downloading)", d.get("downloaded_bytes", 0) / tot)
             opts0 = {**base_opts, "progress_hooks": [hook]}
-            vwork = work / str(i)
+            vwork = work / str(seq)
             vwork.mkdir(parents=True, exist_ok=True)
             with yt_dlp.YoutubeDL(opts0) as ydl:
                 raw = ydl.extract_info(url, download=False, process=False)
@@ -844,24 +887,38 @@ def download_job(cfg, urls, log, progress, stop_event, on_result=None):
 
         pool = ThreadPoolExecutor(max_workers=PARALLEL_DOWNLOADS)
         futures = {}
-        nxt = [0]
+        counter = [0]
 
-        def fill(upto):
-            while nxt[0] < len(todo) and nxt[0] <= upto:
-                j = nxt[0]
-                futures[j] = pool.submit(fetch, j, *todo[j])
-                nxt[0] += 1
+        def make(items_):
+            out = []
+            for u, k in items_:
+                counter[0] += 1
+                out.append((counter[0], u, k))
+            return out
+        queue_ = deque(make(todo))
+        i = 0
         try:
-            for i in range(len(todo)):
+            while True:
                 if stop_event.is_set():
                     log("Stopped.")
                     break
-                fill(i + PARALLEL_DOWNLOADS)
-                url = todo[i][0]
-                cur["i"], cur["name"] = i, url
-                progress(i, len(todo), url + "  (downloading)", 0.0)
+                added = drain_inbox()
+                if added:                        # links added while running → do them next
+                    log(f"＋ {len(added)} link(s) added — doing them next.")
+                    extra = resolve(added)
+                    cur["n"] += len(extra)
+                    for item in reversed(make(extra)):
+                        queue_.appendleft(item)
+                if not queue_:
+                    break
+                for seq_, u_, k_ in list(queue_)[:PARALLEL_DOWNLOADS + 1]:
+                    if seq_ not in futures:
+                        futures[seq_] = pool.submit(fetch, seq_, u_, k_)
+                seq, url, k = queue_.popleft()
+                cur["i"], cur["seq"], cur["name"] = i, seq, url
+                progress(i, cur["n"], url + "  (downloading)", 0.0)
                 try:
-                    r = futures.pop(i).result()
+                    r = futures.pop(seq).result()
                     if "skip" in r:
                         eng.skipped += 1
                         eng.emit_existing(r["skip"])
@@ -869,15 +926,16 @@ def download_job(cfg, urls, log, progress, stop_event, on_result=None):
                     raw, key, media, sidecar = r["raw"], r["key"], r["media"], r["sidecar"]
                     title = (raw.get("title") or raw.get("description") or raw.get("id") or "")[:60].replace("\n", " ")
                     cur["name"] = title or url
-                    log(f"[{i + 1}/{len(todo)}] {raw.get('uploader') or ''} — {title}")
+                    log(f"[{i + 1}/{cur['n']}] {raw.get('uploader') or ''} — {title}")
                     date = raw.get("upload_date") or ""
                     info = {"id": raw.get("id"), "extractor": (raw.get("extractor_key") or "").lower(),
                             "title": (raw.get("title") or "").strip(),
                             "uploader": raw.get("uploader") or raw.get("channel") or "",
                             "upload_date": f"{date[:4]}-{date[4:6]}-{date[6:]}" if len(date) == 8 else date,
                             "url": raw.get("webpage_url") or url}
-                    progress(i, len(todo), cur["name"], 0.0)
-                    segs, source, lang = eng.transcribe(media, info, lambda f: progress(i, len(todo), cur["name"], f),
+                    progress(i, cur["n"], cur["name"], 0.0)
+                    ii = i
+                    segs, source, lang = eng.transcribe(media, info, lambda f: progress(ii, cur["n"], cur["name"], f),
                                                         sidecar=sidecar)
                     parts = [p for p in (date, _safe(info["uploader"], 40) if info["uploader"] else "",
                                          _safe(info["title"]) if info["title"] else "") if p]
@@ -897,15 +955,18 @@ def download_job(cfg, urls, log, progress, stop_event, on_result=None):
                     eng.failed += 1
                     log(f"  ✗ failed ({url}): {_clean(e)[:200]}")
                 finally:
-                    shutil.rmtree(work / str(i), ignore_errors=True)   # nothing piles up between videos
+                    i += 1
+                    shutil.rmtree(work / str(seq), ignore_errors=True)   # nothing piles up between videos
         finally:
             for f in futures.values():
                 f.cancel()
             pool.shutdown(wait=True, cancel_futures=True)
     finally:
         shutil.rmtree(work, ignore_errors=True)
+    leftover = [] if stop_event.is_set() else drain_inbox()
     summary = eng.finish(cur["n"], [videos_root] if videos_root else [])
     summary["accounts"] = accounts
+    summary["leftover"] = leftover                 # links added at the very last moment → GUI runs them next
     if eng.failed:
         log("Tip: click Download again — finished videos are skipped and only the failed ones are retried.")
     return summary

@@ -200,3 +200,33 @@ def test_stop_midway(home):
         stop.set()                      # stop right after the first video finishes
     res = E.download_job(c, pages, lambda m: None, lambda *a: None, stop, on_result)
     assert res["new"] == 1 and len(n) == 1
+
+
+def test_links_added_mid_run_are_done_next(home):
+    import queue
+    c = cfg(home)
+    first = [f"http://127.0.0.1:8765/page{i}.html" for i in range(2, 7)]
+    inbox = queue.Queue()
+    got = []
+
+    def on_result(r):
+        got.append(r["title"].replace(" (1)", ""))
+        if len(got) == 1:
+            inbox.put([PAGE])               # user pastes a new link while the run is going
+    res = E.download_job(c, first, lambda m: None, lambda *a: None, threading.Event(), on_result, inbox)
+    assert res["new"] == 6 and res["failed"] == 0
+    assert got[0] == "Test Page Video 2" and got[1] == "Test Page Video"      # jumped the queue
+    assert sorted(got[2:]) == [f"Test Page Video {i}" for i in range(3, 7)]
+
+
+def test_unsaved_transcripts_are_remembered(home, tmp_path):
+    hist = tmp_path / "apphistory"
+    c = cfg(home, save_files=False, history_dir=str(hist))
+    got = []
+    r1 = E.download_job(c, [PAGE], lambda m: None, lambda *a: None, threading.Event(), got.append)
+    assert r1["new"] == 1
+    assert not (home / "Downloads" / "Transcripts").exists()          # nothing in your folders
+    got2 = []
+    r2 = E.download_job(c, [PAGE], lambda m: None, lambda *a: None, threading.Event(), got2.append)
+    assert r2["new"] == 0 and r2["skipped"] == 1                       # not downloaded again
+    assert got2 and got2[0]["existing"] and "This caption came from the web page" in got2[0]["text"]

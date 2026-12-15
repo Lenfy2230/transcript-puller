@@ -212,8 +212,9 @@ browser you're logged in to TikTok with (Firefox works best; Chrome's login ofte
 Your login stays on your PC.</li>
 <li><b>Save .txt / .srt</b> — .txt is plain text; .srt has timestamps (opens in any video player or editor).</li>
 <li><b>Save files</b> — <i>on</i>: transcripts are saved in the Transcripts folder and count as done next time.
-<i>off</i>: nothing is written to disk — transcripts only appear in the <b>Transcripts</b> tab for you to copy.
-Handy for a quick one-off video. (Unsaved videos aren't remembered, so they'd be done again next time.)</li>
+<i>off</i>: nothing goes into your Transcripts folder — transcripts appear in the <b>Transcripts</b> tab for you to
+copy. The app still remembers which videos you've done (and their text) in its own data folder, so they're never
+downloaded twice, and pasting one again shows its text instantly.</li>
 <li><b>More options</b>:
   <ul>
   <li><b>Use captions first</b> — use captions that come with a video before trying Whisper. Leave on.</li>
@@ -248,7 +249,9 @@ single video you can just paste straight into Claude.</li>
 
 <h3>Buttons at the bottom</h3>
 <ul>
-<li><b>Download + transcribe</b> — runs the links in the box.</li>
+<li><b>Download + transcribe</b> — runs the links in the box. While a run is going, the button turns into
+<b>＋ Add to current run</b>: paste more links and click it — they're done next (a single video jumps ahead of
+the rest of a big profile).</li>
 <li><b>Transcribe videos on my PC…</b> — pick a folder of videos you already downloaded (e.g. with your yt-dlp
 .bat); it transcribes the ones not done yet.</li>
 <li><b>Stop</b> — stops after the current step. Finished videos are kept; run again to continue.</li>
@@ -296,12 +299,15 @@ class Worker(QThread):
         super().__init__()
         self.mode, self.cfg, self.payload = mode, cfg, payload
         self.stop_event = threading.Event()
+        import queue
+        self.inbox = queue.Queue()          # links added while this job runs
 
     def run(self):
         res = None
         try:
             if self.mode == "links":
-                res = E.download_job(self.cfg, self.payload, self.log.emit, self._p, self.stop_event, self.result.emit)
+                res = E.download_job(self.cfg, self.payload, self.log.emit, self._p, self.stop_event, self.result.emit,
+                                     self.inbox)
             elif self.mode == "folder":
                 res = E.run_job(self.cfg, self.payload, self.log.emit, self._p, self.stop_event, self.result.emit)
             elif self.mode == "update":
@@ -348,6 +354,7 @@ class MainWindow(QMainWindow):
         self.s = settings
         self.worker = None
         self.updater = None
+        self.queued_links = []
         self.setWindowTitle(APP)
         self.setWindowIcon(app_icon())
         self.resize(1080, 900)
@@ -505,8 +512,8 @@ class MainWindow(QMainWindow):
         g.setColumnStretch(8, 1)
         self.save_files = tip(QCheckBox("Save files"),
                               "On: transcripts are saved in the Transcripts folder (and count as done next time).\n"
-                              "Off: transcripts only show in the app below for you to copy — nothing is saved,\n"
-                              "so they'll be done again if you run the same video later.")
+                              "Off: transcripts only show in the app below for you to copy — nothing goes in your\n"
+                              "folders, but the app still remembers what you've done so nothing is downloaded twice.")
         self.save_files.toggled.connect(self._save_toggled)
         g.addWidget(self.save_files, 1, 0)
         l3.addLayout(g)
@@ -672,7 +679,7 @@ class MainWindow(QMainWindow):
                                keep_videos=s["keep_videos"], model=s["model"], language=s["language"],
                                formats=set(s["formats"]), use_existing=s["use_existing"], youtube=s["youtube"],
                                overwrite=s["overwrite"], recursive=s["recursive"], browser=s["browser"],
-                               save_files=s["save_files"])
+                               save_files=s["save_files"], history_dir=str(config_dir() / "history"))
 
     def _save(self):
         try:
@@ -706,12 +713,21 @@ class MainWindow(QMainWindow):
     def _update_buttons(self):
         busy = self.worker is not None
         n = len(E.extract_links(self.links.toPlainText()))
-        self.go.setEnabled(not busy and n > 0)
+        self.go.setEnabled(n > 0)
+        if busy and self.worker.mode == "links":
+            self.go.setText("＋  Add to current run")
+            self.go.setToolTip("Add these links to the run that's going now — they're done next.")
+        elif busy:
+            self.go.setText("＋  Queue for after this")
+            self.go.setToolTip("These links start as soon as the current job finishes.")
+        else:
+            self.go.setText("⬇  Download + transcribe")
+            self.go.setToolTip("Run the links in the box. Videos that already have a transcript are skipped.")
         self.local_btn.setEnabled(not busy)
         self.stop_btn.setEnabled(busy)
         k = len(self.profiles.selectedItems())
         total = self.profiles.count()
-        self.check_btn.setEnabled(not busy and total > 0)
+        self.check_btn.setEnabled(total > 0)
         self.check_btn.setText(f"⟳ Check {k} selected for new videos" if k else
                                (f"⟳ Check all {total} for new videos" if total > 1 else "⟳ Check for new videos"))
         self.rm_profile_btn.setEnabled(not busy and k > 0)
@@ -748,8 +764,21 @@ class MainWindow(QMainWindow):
     def check_profiles(self, items):
         items = items or [self.profiles.item(i) for i in range(self.profiles.count())]
         urls = [it.data(Qt.UserRole) for it in items]
-        if urls:
+        if urls and not self._add_to_running(urls):
             self.start("links", urls, f"Checking {len(urls)} profile{'s' if len(urls) != 1 else ''} for new videos…")
+
+    def _add_to_running(self, urls) -> bool:
+        """If a job is running, hand the links to it (or queue them). Returns True if handled."""
+        if self.worker is None:
+            return False
+        if self.worker.mode == "links":
+            self.worker.inbox.put(list(urls))
+            self.append_log(f"＋ Added {len(urls)} link{'s' if len(urls) != 1 else ''} — they'll be done next.")
+        else:
+            self.queued_links.extend(urls)
+            self.append_log(f"＋ Queued {len(urls)} link{'s' if len(urls) != 1 else ''} for after this job.")
+        self.links.clear()
+        return True
 
     # ---------------- run
     def load_links(self):
@@ -766,7 +795,7 @@ class MainWindow(QMainWindow):
 
     def start_links(self):
         urls = E.extract_links(self.links.toPlainText())
-        if urls:
+        if urls and not self._add_to_running(urls):
             self.start("links", urls, f"Working on {len(urls)} link{'s' if len(urls) != 1 else ''}…")
 
     def start_folder(self):
@@ -775,15 +804,16 @@ class MainWindow(QMainWindow):
         if d:
             self.start("folder", d, f"Transcribing videos in {d}…")
 
-    def start(self, mode, payload, status):
+    def start(self, mode, payload, status, fresh=True):
         if self.worker is not None:
             return
         cfg = self._collect()
-        self.log_box.clear()
-        self.results.clear()
-        self.viewer.clear()
-        self.result_data = []
-        self.copied.setText("")
+        if fresh:
+            self.log_box.clear()
+            self.results.clear()
+            self.viewer.clear()
+            self.result_data = []
+            self.copied.setText("")
         self.append_log(f"Transcripts go to: {cfg.transcripts_dir}" if cfg.save_files
                         else "Save files is off — transcripts will only show in the Transcripts tab.")
         self.status.setText(status)
@@ -832,6 +862,11 @@ class MainWindow(QMainWindow):
             self.status.setText(msg + ".")
         else:
             self.status.setText("Finished with problems — see the log below.")
+        more = list((res or {}).get("leftover") or []) + self.queued_links
+        self.queued_links = []
+        if more:                       # links added at the last moment / queued behind a folder job
+            self.start("links", more, f"Working on {len(more)} more link{'s' if len(more) != 1 else ''}…", fresh=False)
+            return
         self._update_buttons()
 
     # ---------------- results / copy

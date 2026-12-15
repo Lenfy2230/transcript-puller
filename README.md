@@ -10,7 +10,8 @@ Free for anyone to use (MIT licence). Windows app, runs on your own PC; nothing 
 
 - **Paste a profile or channel link** (`https://www.tiktok.com/@name`, `https://www.youtube.com/@name`) → every video on it is transcribed. Paste **single video links** → only those.
 - **Only new videos:** videos that already have a transcript are skipped *before* anything is downloaded, so re-checking a 300-video profile only fetches what's new. Profiles you've run are listed under **Saved profiles → Check for new videos**.
-- **Copy & paste:** each transcript appears in the app with **Copy / Copy all**, and can be copied to your clipboard automatically when a run finishes. Turn **Save files** off for quick one-offs and nothing is written to disk.
+- **Add links any time:** while a run is going, paste more links and click **+ Add to current run** — they're done next.
+- **Copy & paste:** each transcript appears in the app with **Copy / Copy all**, and can be copied to your clipboard automatically when a run finishes. Turn **Save files** off for quick one-offs: nothing goes into your folders, but the app still remembers what you've done.
 - **Uses captions when a video has them** (fast, no download); otherwise transcribes the audio locally with [faster-whisper](https://github.com/SYSTRAN/faster-whisper) (uses an NVIDIA graphics card if you have one).
 - **Tidy output:** `Transcripts\<account>\` holds a `.txt` and timestamped `.srt` per video plus `<account> - ALL TRANSCRIPTS.txt` (the whole profile in one file). `transcripts_index.csv` lists every video with title, date, link and word count.
 - **Updates itself:** the ⟳ Update button (and a once-a-day check) installs new versions from this repo. The downloader, [yt-dlp](https://github.com/yt-dlp/yt-dlp), also keeps itself current.

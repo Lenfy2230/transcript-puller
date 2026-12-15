@@ -57,3 +57,27 @@ def test_window_shows_and_copies_transcript(tmp_path, monkeypatch):
     w.copy_btn.click()
     assert "second caption line" in QApplication.clipboard().text()
     w.close()
+
+
+def test_add_links_while_running(tmp_path, monkeypatch):
+    import time
+    monkeypatch.setenv("TP_HOME", str(tmp_path / "cfg"))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    s = A.load_settings()
+    s["transcripts_dir"] = str(tmp_path / "Transcripts")
+    w = A.MainWindow(s)
+    w.links.setPlainText("\n".join(f"http://127.0.0.1:8765/page{i}.html" for i in range(2, 7)))
+    w.start_links()
+    app.processEvents()
+    w.links.setPlainText("http://127.0.0.1:8765/page.html")
+    app.processEvents()
+    assert w.go.text().strip().startswith("＋") and w.go.isEnabled()
+    w.go.click()
+    assert w.links.toPlainText() == ""
+    t = time.time()
+    while w.worker is not None and time.time() - t < 90:
+        app.processEvents()
+        time.sleep(0.02)
+    assert w.results.count() == 6, [w.results.item(i).text() for i in range(w.results.count())]
+    assert w.go.text().strip().startswith("⬇")
+    w.close()

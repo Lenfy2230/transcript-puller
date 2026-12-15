@@ -1,5 +1,9 @@
 # Transcript Puller — what's new
 
+## 2.3.0
+- Add links while a run is going: the button becomes "+ Add to current run" and new links are done next.
+- With "Save files" off, the app still remembers which videos you've done (and their text), so they're never downloaded twice.
+
 ## 2.2.0
 - Faster: downloads the next 3 videos while the current one is being transcribed.
 - Faster speech recognition: Whisper now works on several audio chunks at once (biggest gain with a graphics card).
