@@ -1,5 +1,10 @@
 # Transcript Puller — what's new
 
+## 2.2.0
+- Faster: downloads the next 3 videos while the current one is being transcribed.
+- Faster speech recognition: Whisper now works on several audio chunks at once (biggest gain with a graphics card).
+- Shorter pauses between TikTok requests.
+
 ## 2.1.0
 - Update button: the app now updates itself (no more downloading zips).
 - Transcripts tab with Copy / Copy all, "Copy when finished", and a "Save files" switch.

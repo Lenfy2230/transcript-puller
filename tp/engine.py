@@ -271,6 +271,7 @@ class Whisper:
     def _load_cpu(self):
         self.model = self._cls(self.size, device="cpu", compute_type="int8")
         self.device = "cpu"
+        self._batch = None
 
     def transcribe(self, path, lang, on_progress, stop_event):
         try:
@@ -284,8 +285,35 @@ class Whisper:
                 return self._run(path, lang, on_progress, stop_event)
             raise
 
+    def _batched(self):
+        """faster-whisper's batched pipeline transcribes several chunks at once (much faster, esp. on a GPU)."""
+        if getattr(self, "_batch", None) is None and not getattr(self, "_no_batch", False):
+            try:
+                from faster_whisper import BatchedInferencePipeline
+                self._batch = BatchedInferencePipeline(model=self.model)
+            except Exception:
+                self._no_batch = True
+        return getattr(self, "_batch", None)
+
     def _run(self, path, lang, on_progress, stop_event):
+        pipe = self._batched()
+        if pipe is not None:
+            try:
+                bs = 16 if self.device == "cuda" else 4
+                segs, info = pipe.transcribe(str(path), language=lang or None, vad_filter=True, batch_size=bs)
+                return self._collect(segs, info, on_progress, stop_event)
+            except Stopped:
+                raise
+            except Exception as e:
+                if _GPU_ERR.search(f"{e.__class__.__name__} {e}"):
+                    raise                      # let the GPU → CPU fallback handle it
+                self._no_batch, self._batch = True, None
+                self.log(f"  (batched mode unavailable: {str(e)[:80]} — using normal mode)")
         segs, info = self.model.transcribe(str(path), language=lang or None, vad_filter=True)
+        return self._collect(segs, info, on_progress, stop_event)
+
+    @staticmethod
+    def _collect(segs, info, on_progress, stop_event):
         out = []
         for s in segs:
             if stop_event.is_set():
@@ -300,6 +328,7 @@ class Whisper:
 import csv as _csv  # noqa: E402
 import tempfile  # noqa: E402
 
+PARALLEL_DOWNLOADS = 3                    # videos downloaded ahead while one is being transcribed
 DONE_LINKS_LEGACY = "done_links.txt"      # older versions kept a separate list; now the index is the list
 
 
@@ -701,7 +730,7 @@ def download_job(cfg, urls, log, progress, stop_event, on_result=None):
     base_opts = {
         "quiet": True, "no_warnings": True, "noprogress": True, "logger": _Log(),
         "progress_hooks": [hook], "retries": 10, "fragment_retries": 10, "extractor_retries": 3,
-        "sleep_interval_requests": 1, "restrictfilenames": True, "windowsfilenames": True,
+        "sleep_interval_requests": 0.3, "restrictfilenames": True, "windowsfilenames": True,
         "merge_output_format": "mp4",
     }
     if ff:
@@ -758,85 +787,121 @@ def download_job(cfg, urls, log, progress, stop_event, on_result=None):
         log(f"{len(items)} video(s): {eng.skipped} already transcribed (skipped), {len(todo)} to do.")
         cur["n"] = len(todo)
 
-        # 2) download + transcribe only the new ones
-        for i, (url, k) in enumerate(todo):
+        # 2) download the next few videos in parallel while the current one is transcribed
+        from concurrent.futures import ThreadPoolExecutor
+
+        def fetch(i, url, k):
+            """Runs in a download thread: reads the video's details and downloads captions / audio / video."""
             if stop_event.is_set():
-                log("Stopped.")
-                break
-            cur["i"], cur["name"] = i, url
-            progress(i, len(todo), url, 0.0)
-            try:
-                with yt_dlp.YoutubeDL(base_opts) as ydl:
-                    raw = ydl.extract_info(url, download=False, process=False)
-                key = f"{raw.get('extractor_key') or raw.get('ie_key') or ''}:{raw.get('id')}" if raw.get("id") else (k or url)
-                if key in done:
-                    eng.skipped += 1
-                    eng.emit_existing(key)
-                    continue
-                title = (raw.get("title") or raw.get("description") or raw.get("id") or "")[:60].replace("\n", " ")
-                cur["name"] = title or url
-                log(f"[{i + 1}/{len(todo)}] {raw.get('uploader') or ''} — {title}")
-                date = raw.get("upload_date") or ""
-                info = {"id": raw.get("id"), "extractor": (raw.get("extractor_key") or "").lower(),
-                        "title": (raw.get("title") or "").strip(),
-                        "uploader": raw.get("uploader") or raw.get("channel") or "",
-                        "upload_date": f"{date[:4]}-{date[4:6]}-{date[6:]}" if len(date) == 8 else date,
-                        "url": raw.get("webpage_url") or url}
-                subs = {kk: v for kk, v in {**(raw.get("automatic_captions") or {}), **(raw.get("subtitles") or {})}.items()
-                        if kk != "live_chat" and v}
-                media, sidecar = None, None
-                if keep:
-                    opts = {**base_opts, "format": "bestvideo*+bestaudio/best" if ff else "best",
-                            "writesubtitles": True, "writeautomaticsub": True, "subtitleslangs": ["all", "-live_chat"],
-                            "writeinfojson": True, "writedescription": True,
-                            "outtmpl": {"default": str(videos_root / "%(uploader)s" /
-                                                       "%(upload_date)s - %(uploader)s - %(title).50s (%(id)s).%(ext)s")}}
+                raise Stopped
+
+            def hook(d):
+                if stop_event.is_set():
+                    raise Stopped
+                if i == cur["i"] and d.get("status") == "downloading":
+                    tot = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
+                    if tot:
+                        progress(i, cur["n"], cur["name"] + "  (downloading)", d.get("downloaded_bytes", 0) / tot)
+            opts0 = {**base_opts, "progress_hooks": [hook]}
+            vwork = work / str(i)
+            vwork.mkdir(parents=True, exist_ok=True)
+            with yt_dlp.YoutubeDL(opts0) as ydl:
+                raw = ydl.extract_info(url, download=False, process=False)
+            key = f"{raw.get('extractor_key') or raw.get('ie_key') or ''}:{raw.get('id')}" if raw.get("id") else (k or url)
+            if key in done:
+                return {"skip": key}
+            subs = {kk: v for kk, v in {**(raw.get("automatic_captions") or {}), **(raw.get("subtitles") or {})}.items()
+                    if kk != "live_chat" and v}
+            media = sidecar = None
+            if keep:
+                opts = {**opts0, "format": "bestvideo*+bestaudio/best" if ff else "best",
+                        "writesubtitles": True, "writeautomaticsub": True, "subtitleslangs": ["all", "-live_chat"],
+                        "writeinfojson": True, "writedescription": True,
+                        "outtmpl": {"default": str(videos_root / "%(uploader)s" /
+                                                   "%(upload_date)s - %(uploader)s - %(title).50s (%(id)s).%(ext)s")}}
+                with yt_dlp.YoutubeDL(opts) as ydl:
+                    res = ydl.process_ie_result(raw, download=True)
+                media = _downloaded_path(res, ydl)
+            else:
+                work_tmpl = {"default": str(vwork / "%(id)s.%(ext)s")}
+                if subs:          # captions only — no video download at all
+                    best = min(subs, key=lambda x: (_sub_lang_rank(x, cfg.language), len(x)))
+                    opts = {**opts0, "skip_download": True, "writesubtitles": True, "writeautomaticsub": True,
+                            "subtitleslangs": [re.escape(best)], "subtitlesformat": "vtt/srt/best",
+                            "outtmpl": work_tmpl}
+                    with yt_dlp.YoutubeDL(opts) as ydl:
+                        res = ydl.process_ie_result(raw, download=True)
+                    for sd in (res.get("requested_subtitles") or {}).values():
+                        if sd.get("filepath") and Path(sd["filepath"]).exists():
+                            sidecar = Path(sd["filepath"])
+                            break
+                if sidecar is None:   # no captions → audio for Whisper (deleted afterwards)
+                    opts = {**opts0, "format": "bestaudio/best", "outtmpl": work_tmpl}
                     with yt_dlp.YoutubeDL(opts) as ydl:
                         res = ydl.process_ie_result(raw, download=True)
                     media = _downloaded_path(res, ydl)
-                else:
-                    work_tmpl = {"default": str(work / "%(id)s.%(ext)s")}
-                    if subs:          # captions only — no video download at all
-                        best = min(subs, key=lambda x: (_sub_lang_rank(x, cfg.language), len(x)))
-                        opts = {**base_opts, "skip_download": True, "writesubtitles": True, "writeautomaticsub": True,
-                                "subtitleslangs": [re.escape(best)], "subtitlesformat": "vtt/srt/best",
-                                "outtmpl": work_tmpl}
-                        with yt_dlp.YoutubeDL(opts) as ydl:
-                            res = ydl.process_ie_result(raw, download=True)
-                        for s in (res.get("requested_subtitles") or {}).values():
-                            if s.get("filepath") and Path(s["filepath"]).exists():
-                                sidecar = Path(s["filepath"])
-                                break
-                    if sidecar is None:   # no captions → audio for Whisper (deleted afterwards)
-                        opts = {**base_opts, "format": "bestaudio/best", "outtmpl": work_tmpl}
-                        with yt_dlp.YoutubeDL(opts) as ydl:
-                            res = ydl.process_ie_result(raw, download=True)
-                        media = _downloaded_path(res, ydl)
-                progress(i, len(todo), cur["name"], 0.0)
-                segs, source, lang = eng.transcribe(media, info, lambda f: progress(i, len(todo), cur["name"], f),
-                                                    sidecar=sidecar)
-                parts = [p for p in (date, _safe(info["uploader"], 40) if info["uploader"] else "",
-                                     _safe(info["title"]) if info["title"] else "") if p]
-                stem = (media.stem if (keep and media is not None) else
-                        " - ".join(parts + [f"({info['id']})"]) if parts else str(info["id"]))
-                base = account_dir(eng.out_root, info["uploader"] or "Unknown") / (stem + OUT_TAG)
-                eng.record(key, base, segs, source, lang, info, str(media) if (keep and media) else "", info["uploader"])
-                done.add(key)
-            except Stopped:
-                log("Stopped.")
-                break
-            except Exception as e:
+            return {"key": key, "raw": raw, "media": media, "sidecar": sidecar}
+
+        pool = ThreadPoolExecutor(max_workers=PARALLEL_DOWNLOADS)
+        futures = {}
+        nxt = [0]
+
+        def fill(upto):
+            while nxt[0] < len(todo) and nxt[0] <= upto:
+                j = nxt[0]
+                futures[j] = pool.submit(fetch, j, *todo[j])
+                nxt[0] += 1
+        try:
+            for i in range(len(todo)):
                 if stop_event.is_set():
                     log("Stopped.")
                     break
-                eng.failed += 1
-                log(f"  ✗ failed: {_clean(e)[:200]}")
-            finally:
-                for p in list(work.iterdir()):          # nothing piles up between videos
-                    try:
-                        shutil.rmtree(p) if p.is_dir() else p.unlink()
-                    except OSError:
-                        pass
+                fill(i + PARALLEL_DOWNLOADS)
+                url = todo[i][0]
+                cur["i"], cur["name"] = i, url
+                progress(i, len(todo), url + "  (downloading)", 0.0)
+                try:
+                    r = futures.pop(i).result()
+                    if "skip" in r:
+                        eng.skipped += 1
+                        eng.emit_existing(r["skip"])
+                        continue
+                    raw, key, media, sidecar = r["raw"], r["key"], r["media"], r["sidecar"]
+                    title = (raw.get("title") or raw.get("description") or raw.get("id") or "")[:60].replace("\n", " ")
+                    cur["name"] = title or url
+                    log(f"[{i + 1}/{len(todo)}] {raw.get('uploader') or ''} — {title}")
+                    date = raw.get("upload_date") or ""
+                    info = {"id": raw.get("id"), "extractor": (raw.get("extractor_key") or "").lower(),
+                            "title": (raw.get("title") or "").strip(),
+                            "uploader": raw.get("uploader") or raw.get("channel") or "",
+                            "upload_date": f"{date[:4]}-{date[4:6]}-{date[6:]}" if len(date) == 8 else date,
+                            "url": raw.get("webpage_url") or url}
+                    progress(i, len(todo), cur["name"], 0.0)
+                    segs, source, lang = eng.transcribe(media, info, lambda f: progress(i, len(todo), cur["name"], f),
+                                                        sidecar=sidecar)
+                    parts = [p for p in (date, _safe(info["uploader"], 40) if info["uploader"] else "",
+                                         _safe(info["title"]) if info["title"] else "") if p]
+                    stem = (media.stem if (keep and media is not None) else
+                            " - ".join(parts + [f"({info['id']})"]) if parts else str(info["id"]))
+                    base = account_dir(eng.out_root, info["uploader"] or "Unknown") / (stem + OUT_TAG)
+                    eng.record(key, base, segs, source, lang, info, str(media) if (keep and media) else "",
+                               info["uploader"])
+                    done.add(key)
+                except Stopped:
+                    log("Stopped.")
+                    break
+                except Exception as e:
+                    if stop_event.is_set():
+                        log("Stopped.")
+                        break
+                    eng.failed += 1
+                    log(f"  ✗ failed ({url}): {_clean(e)[:200]}")
+                finally:
+                    shutil.rmtree(work / str(i), ignore_errors=True)   # nothing piles up between videos
+        finally:
+            for f in futures.values():
+                f.cancel()
+            pool.shutdown(wait=True, cancel_futures=True)
     finally:
         shutil.rmtree(work, ignore_errors=True)
     summary = eng.finish(cur["n"], [videos_root] if videos_root else [])

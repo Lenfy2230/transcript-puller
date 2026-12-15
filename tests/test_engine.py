@@ -174,3 +174,29 @@ def test_tiktok_profile_entries_are_videos():
         {"_type": "url", "url": "https://www.tiktok.com/@a/photo/2222222222222222222", "id": "2222222222222222222", "ie_key": "TikTok"}]}
     got = list(E.expand_entries(None, prof, print))
     assert got == [("https://www.tiktok.com/@a/video/1111111111111111111", "TikTok:1111111111111111111")]
+
+
+def test_parallel_downloads_keep_order_and_clean_up(home):
+    import tempfile
+    c = cfg(home)
+    pages = [PAGE] + [f"http://127.0.0.1:8765/page{i}.html" for i in range(2, 7)]
+    got = []
+    before = set(Path(tempfile.gettempdir()).glob("TranscriptPuller-*"))
+    res = E.download_job(c, pages, lambda m: None, lambda *a: None, threading.Event(), got.append)
+    assert res["new"] == 6 and res["failed"] == 0
+    titles = [r["title"].replace(" (1)", "") for r in got]
+    assert titles == ["Test Page Video"] + [f"Test Page Video {i}" for i in range(2, 7)]
+    assert set(Path(tempfile.gettempdir()).glob("TranscriptPuller-*")) == before      # temp work folder gone
+
+
+def test_stop_midway(home):
+    c = cfg(home)
+    pages = [PAGE] + [f"http://127.0.0.1:8765/page{i}.html" for i in range(2, 7)]
+    stop = threading.Event()
+    n = []
+
+    def on_result(r):
+        n.append(r)
+        stop.set()                      # stop right after the first video finishes
+    res = E.download_job(c, pages, lambda m: None, lambda *a: None, stop, on_result)
+    assert res["new"] == 1 and len(n) == 1
