@@ -4,7 +4,7 @@ Turn TikTok and YouTube videos into text. Paste a profile / channel link and eve
 
 Free for anyone to use (MIT licence). Windows app, runs on your own PC; nothing is uploaded anywhere.
 
-![icon](assets/icon.png)
+![Transcript Puller](assets/screenshot.png)
 
 ## What it does
 
@@ -19,7 +19,7 @@ Free for anyone to use (MIT licence). Windows app, runs on your own PC; nothing 
 ## Install (Windows)
 
 1. Install **Python 3.10+** from [python.org](https://www.python.org/downloads/) (tick *Add python.exe to PATH*).
-2. Download this repo: **Code → Download ZIP**, and unzip it anywhere (e.g. `Downloads\TranscriptPuller`).
+2. Download the latest **TranscriptPuller.zip** from [Releases](../../releases/latest) (or **Code → Download ZIP**) and unzip it anywhere (e.g. `Downloads\TranscriptPuller`).
 3. Double-click **`Install Transcript Puller.bat`**. It installs what's needed (a few minutes the first time) and adds a **Transcript Puller** icon to your Start menu and desktop.
 
 From then on, open it from that icon. No admin rights needed.
