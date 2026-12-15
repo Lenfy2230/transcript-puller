@@ -1,0 +1,35 @@
+# Transcript Puller
+
+Turn TikTok and YouTube videos into text. Paste a profile / channel link and every video gets transcribed — or paste a single video link and copy its transcript straight out of the app.
+
+Free for anyone to use (MIT licence). Windows app, runs on your own PC; nothing is uploaded anywhere.
+
+![icon](assets/icon.png)
+
+## What it does
+
+- **Paste a profile or channel link** (`https://www.tiktok.com/@name`, `https://www.youtube.com/@name`) → every video on it is transcribed. Paste **single video links** → only those.
+- **Only new videos:** videos that already have a transcript are skipped *before* anything is downloaded, so re-checking a 300-video profile only fetches what's new. Profiles you've run are listed under **Saved profiles → Check for new videos**.
+- **Copy & paste:** each transcript appears in the app with **Copy / Copy all**, and can be copied to your clipboard automatically when a run finishes. Turn **Save files** off for quick one-offs and nothing is written to disk.
+- **Uses captions when a video has them** (fast, no download); otherwise transcribes the audio locally with [faster-whisper](https://github.com/SYSTRAN/faster-whisper) (uses an NVIDIA graphics card if you have one).
+- **Tidy output:** `Transcripts\<account>\` holds a `.txt` and timestamped `.srt` per video plus `<account> - ALL TRANSCRIPTS.txt` (the whole profile in one file). `transcripts_index.csv` lists every video with title, date, link and word count.
+- **Updates itself:** the ⟳ Update button (and a once-a-day check) installs new versions from this repo. The downloader, [yt-dlp](https://github.com/yt-dlp/yt-dlp), also keeps itself current.
+- Hover over any button for a short explanation, or click **? Guide** for the full guide.
+
+## Install (Windows)
+
+1. Install **Python 3.10+** from [python.org](https://www.python.org/downloads/) (tick *Add python.exe to PATH*).
+2. Download this repo: **Code → Download ZIP**, and unzip it anywhere (e.g. `Downloads\TranscriptPuller`).
+3. Double-click **`Install Transcript Puller.bat`**. It installs what's needed (a few minutes the first time) and adds a **Transcript Puller** icon to your Start menu and desktop.
+
+From then on, open it from that icon. No admin rights needed.
+
+## Notes
+
+- Only download and transcribe content you're allowed to. Respect creators' rights and the platforms' terms.
+- If TikTok refuses a profile or shows only some videos, set **Sign-in** to the browser you're logged in with (Firefox works best). Your login is read on your PC only.
+- Settings live in `%APPDATA%\TranscriptPuller\settings.json`.
+
+## For developers
+
+`tp/engine.py` (download + transcription), `tp/app.py` (PySide6 window), `tp/updater.py` (self-update), tests in `tests/` (`pytest tests`). Bump `tp/version.py` and add a section to `CHANGELOG.md` to ship an update.

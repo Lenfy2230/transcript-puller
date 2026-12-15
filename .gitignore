@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.update_staging/
+.tp_old/
+.assets_old/
+settings.json
+*.tmp
