@@ -1,5 +1,10 @@
 # Transcript Puller — what's new
 
+## 2.5.0
+- One-click Windows installer (TranscriptPullerSetup.exe on the Releases page) — no Python needed.
+- "Use my graphics card" button: on PCs with an NVIDIA card, downloads the missing support files once so Whisper runs on the card.
+- First run picks the speech model that suits the PC (turbo with a usable graphics card, small without).
+
 ## 2.4.0
 - Reads on-screen text: for creators who put their tips on screen instead of saying them (Options → On-screen text).
 - Adds the video description and the creator's pinned comment (pinned comments on TikTok may need Sign-in).

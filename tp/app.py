@@ -70,6 +70,10 @@ def load_settings() -> dict:
                 s["formats"] = list(o["formats"])
     except Exception:
         pass
+    if not p.exists() and not old.exists():
+        # first run on this PC: the accurate model if the graphics card can run it, otherwise the light one
+        from . import gpu
+        s["model"] = "turbo" if gpu.gpu_libs_ready() else "small"
     if s.get("model") not in E.MODELS:
         s["model"] = "small"
     return s
@@ -202,6 +206,9 @@ videos posted since your last run get downloaded and transcribed.</li>
 <li><b>Keep videos</b> — <i>off</i> (recommended if you only want text): it grabs only TikTok's captions when a
 video has them; otherwise it grabs the audio, transcribes it and deletes it straight away. Nothing is left in
 your Downloads. <i>On</i>: the videos are saved in the <b>Videos folder</b> (one folder per account) as well.</li>
+<li><b>⚡ Use my graphics card</b> (top right, only shows when it can help) — your PC has an NVIDIA card but
+Whisper can't use it yet. One click downloads NVIDIA's support files (about 1 GB, once) and makes transcription
+many times faster.</li>
 <li><b>Speech model</b> — used for videos without captions. <b>small</b> is fine on any PC; <b>turbo</b> is
 more accurate and fast if you have an NVIDIA graphics card; <b>tiny/base</b> are quickest but rough;
 <b>medium/large-v3</b> are the most accurate but slow without a graphics card. Each model downloads once
@@ -324,6 +331,12 @@ class Worker(QThread):
             elif self.mode == "update":
                 ok = E.update_ytdlp(self.log.emit)
                 res = {"updated": ok}
+            elif self.mode == "gpu_check":
+                from . import gpu
+                res = {"card": gpu.has_nvidia_card(), "ready": gpu.gpu_libs_ready()}
+            elif self.mode == "gpu_install":
+                from . import gpu
+                res = {"ready": gpu.install_gpu_libs(self.log.emit)}
             elif self.mode == "check_app":
                 latest, notes = U.check()
                 res = {"latest": latest, "notes": notes}
@@ -390,6 +403,8 @@ class MainWindow(QMainWindow):
         self.app_checker = None
         self.updating = None
         QTimer.singleShot(2500, self.check_app_update)
+        self.gpu_worker = None
+        QTimer.singleShot(1200, self.check_gpu)
 
     # ---------------- layout
     def _build(self):
@@ -410,6 +425,13 @@ class MainWindow(QMainWindow):
         self.guide_btn.clicked.connect(lambda: GuideDialog(self).exec())
         self.open_btn = tip(QPushButton("📂 Open transcripts folder"), "Open your Transcripts folder in File Explorer.")
         self.open_btn.clicked.connect(self.open_transcripts)
+        self.gpu_btn = tip(QPushButton("⚡ Use my graphics card"),
+                           "Your PC has an NVIDIA graphics card, but Whisper can't use it yet.\n"
+                           "Click to download NVIDIA's support files once (about 1 GB) —\n"
+                           "videos without captions then transcribe many times faster.")
+        self.gpu_btn.clicked.connect(self.install_gpu)
+        self.gpu_btn.hide()
+        head.addWidget(self.gpu_btn)
         self.update_btn = tip(QPushButton("⟳ Update"), f"You have v{VERSION}. Check for a newer version and install it.")
         self.update_btn.clicked.connect(lambda: self.check_app_update(manual=True))
         head.addWidget(self.update_btn)
@@ -1013,6 +1035,52 @@ class MainWindow(QMainWindow):
             self.updater.wait(1000)
         self.updater = None
 
+    # ---------------- graphics card
+    def check_gpu(self):
+        if sys.platform != "win32" or self.gpu_worker is not None:
+            return
+        self.gpu_worker = Worker("gpu_check", None, None)
+        self.gpu_worker.done.connect(self._gpu_checked)
+        self.gpu_worker.start()
+
+    def _gpu_checked(self, res):
+        w, self.gpu_worker = self.gpu_worker, None
+        if w is not None:
+            w.wait(1000)
+        res = res or {}
+        self.gpu_btn.setVisible(bool(res.get("card")) and not res.get("ready"))
+
+    def install_gpu(self):
+        if self.gpu_worker is not None:
+            return
+        if QMessageBox.question(self, APP, "Download NVIDIA's graphics-card support for Whisper?\n\n"
+                                "About 1 GB, one time only. You can keep using the app while it downloads.") \
+                != QMessageBox.Yes:
+            return
+        self.gpu_btn.setEnabled(False)
+        self.gpu_btn.setText("⚡ Downloading…")
+        self.tabs.setCurrentIndex(1)
+        self.gpu_worker = Worker("gpu_install", None, None)
+        self.gpu_worker.log.connect(self.append_log)
+        self.gpu_worker.done.connect(self._gpu_installed)
+        self.gpu_worker.start()
+
+    def _gpu_installed(self, res):
+        w, self.gpu_worker = self.gpu_worker, None
+        if w is not None:
+            w.wait(1000)
+        self.gpu_btn.setEnabled(True)
+        self.gpu_btn.setText("⚡ Use my graphics card")
+        if (res or {}).get("ready"):
+            self.gpu_btn.hide()
+            if self.model.currentText() in ("tiny", "base", "small"):
+                self.model.setCurrentText("turbo")
+                self._collect()
+            QMessageBox.information(self, APP, "Your graphics card is ready. Speech model set to turbo "
+                                               "(accurate and fast). Restart the app if a job was running.")
+        else:
+            QMessageBox.warning(self, APP, "Graphics-card support didn't finish installing — see the Log tab.")
+
     # ---------------- app updates
     def check_app_update(self, manual=False):
         if self.app_checker is not None:
@@ -1091,6 +1159,8 @@ class MainWindow(QMainWindow):
 
 
 def main():
+    from . import gpu
+    gpu.setup_dll_paths()
     from PySide6.QtGui import QGuiApplication
     QGuiApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     if sys.platform == "win32":

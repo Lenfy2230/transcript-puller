@@ -20,11 +20,15 @@ Free for anyone to use (MIT licence). Windows app, runs on your own PC; nothing 
 
 ## Install (Windows)
 
-1. Install **Python 3.10+** from [python.org](https://www.python.org/downloads/) (tick *Add python.exe to PATH*).
-2. Click the green **Code** button above → **Download ZIP**, and unzip it anywhere (e.g. `Downloads\TranscriptPuller`).
-3. Double-click **`Install Transcript Puller.bat`**. It installs what's needed (a few minutes the first time) and adds a **Transcript Puller** icon to your Start menu and desktop.
+1. Go to **[Releases](../../releases/latest)** and download **`TranscriptPullerSetup.exe`**.
+2. Double-click it. No Python and no admin rights needed. It adds **Transcript Puller** to your Start menu (and desktop if you tick it).
 
-From then on, open it from that icon. No admin rights needed.
+That's it — the app keeps itself up to date (⟳ Update button). If your PC has an NVIDIA graphics card, click **⚡ Use my graphics card** once for much faster transcription.
+
+<details><summary>Install from source instead (for developers)</summary>
+
+Install Python 3.10+, download this repo (Code → Download ZIP), and double-click `Install Transcript Puller.bat`.
+</details>
 
 ## Notes
 

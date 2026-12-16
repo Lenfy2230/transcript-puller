@@ -259,6 +259,11 @@ _GPU_ERR = re.compile(r"cuda|cudnn|cublas|gpu|out of memory|device", re.I)
 class Whisper:
     def __init__(self, size, log):
         _patch_pyav()
+        try:
+            from . import gpu
+            gpu.setup_dll_paths()
+        except Exception:
+            pass
         from faster_whisper import WhisperModel
         self._cls, self.size, self.log = WhisperModel, size, log
         log(f"Loading Whisper '{size}' model (first time downloads it, can take a few minutes)…")
