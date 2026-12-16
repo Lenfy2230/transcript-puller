@@ -45,7 +45,7 @@ DEFAULTS = {
     "keep_videos": False, "model": "small", "language": "", "browser": "none",
     "formats": ["srt", "txt"], "use_existing": True, "youtube": True, "overwrite": False, "recursive": True,
     "profiles": [], "last_update_check": 0, "geometry": None, "show_more": False,
-    "save_files": True, "auto_copy": True, "last_app_check": 0,
+    "save_files": True, "auto_copy": True, "last_app_check": 0, "batched": False,
 }
 
 
@@ -221,6 +221,8 @@ downloaded twice, and pasting one again shows its text instantly.</li>
   <li><b>Try YouTube captions</b> — for YouTube links, fetch YouTube's own transcript. Leave on.</li>
   <li><b>Redo videos already done</b> — ignore the done list and transcribe everything again (e.g. with a
   better model). Off normally.</li>
+  <li><b>Batched mode (big GPUs)</b> — transcribes several chunks at once. Faster on graphics cards with lots of
+  memory (8 GB+); on smaller cards it can slow right down, so it's off by default.</li>
   <li><b>Include subfolders</b> — for <i>Transcribe videos on my PC</i>: also look inside folders within the
   folder you pick.</li>
   </ul></li>
@@ -254,7 +256,8 @@ single video you can just paste straight into Claude.</li>
 the rest of a big profile).</li>
 <li><b>Transcribe videos on my PC…</b> — pick a folder of videos you already downloaded (e.g. with your yt-dlp
 .bat); it transcribes the ones not done yet.</li>
-<li><b>Stop</b> — stops after the current step. Finished videos are kept; run again to continue.</li>
+<li><b>Stop</b> — stops after the current step. Finished videos are kept; run again to continue. If a video
+won't let go, the button turns into <b>Force stop</b>, which restarts the app.</li>
 <li><b>Open transcripts folder</b> — opens it in File Explorer.</li>
 </ul>
 
@@ -355,6 +358,14 @@ class MainWindow(QMainWindow):
         self.worker = None
         self.updater = None
         self.queued_links = []
+        self.waiting_added = 0
+        self._status_base = "Ready."
+        self._last_prog = time.time()
+        self._stop_asked = 0.0
+        self.beat = QTimer(self)
+        self.beat.setInterval(1000)
+        self.beat.timeout.connect(self._heartbeat)
+        self.beat.start()
         self.setWindowTitle(APP)
         self.setWindowIcon(app_icon())
         self.resize(1080, 900)
@@ -532,7 +543,10 @@ class MainWindow(QMainWindow):
                              "Ignore the done list and transcribe everything again (e.g. with a better model).")
         self.recursive = tip(QCheckBox("Include subfolders"),
                              "For 'Transcribe videos on my PC': also look inside folders within the folder you pick.")
-        for w in (self.use_existing, self.youtube, self.overwrite, self.recursive):
+        self.batched = tip(QCheckBox("Batched mode (big GPUs)"),
+                           "Transcribes several chunks at once — faster on graphics cards with lots of memory (8 GB+).\n"
+                           "On smaller cards it can make Windows slow the card right down, so it's off by default.")
+        for w in (self.use_existing, self.youtube, self.overwrite, self.recursive, self.batched):
             m.addWidget(w)
         m.addStretch(1)
         l3.addWidget(self.more)
@@ -650,6 +664,7 @@ class MainWindow(QMainWindow):
         self.youtube.setChecked(bool(s["youtube"]))
         self.overwrite.setChecked(bool(s["overwrite"]))
         self.recursive.setChecked(bool(s["recursive"]))
+        self.batched.setChecked(bool(s.get("batched", False)))
         self.save_files.setChecked(bool(s.get("save_files", True)))
         self.auto_copy.setChecked(bool(s.get("auto_copy", True)))
         self._save_toggled(self.save_files.isChecked())
@@ -672,14 +687,15 @@ class MainWindow(QMainWindow):
             "transcripts_dir": self.tdir.text().strip() or DEFAULTS["transcripts_dir"],
             "videos_dir": self.vdir.text().strip() or DEFAULTS["videos_dir"],
             "show_more": self.more.isVisible(), "save_files": self.save_files.isChecked(),
-            "auto_copy": self.auto_copy.isChecked(),
+            "auto_copy": self.auto_copy.isChecked(), "batched": self.batched.isChecked(),
         })
         self._save()
         return SimpleNamespace(transcripts_dir=s["transcripts_dir"], videos_dir=s["videos_dir"],
                                keep_videos=s["keep_videos"], model=s["model"], language=s["language"],
                                formats=set(s["formats"]), use_existing=s["use_existing"], youtube=s["youtube"],
                                overwrite=s["overwrite"], recursive=s["recursive"], browser=s["browser"],
-                               save_files=s["save_files"], history_dir=str(config_dir() / "history"))
+                               save_files=s["save_files"], history_dir=str(config_dir() / "history"),
+                               batched=s["batched"])
 
     def _save(self):
         try:
@@ -773,7 +789,10 @@ class MainWindow(QMainWindow):
             return False
         if self.worker.mode == "links":
             self.worker.inbox.put(list(urls))
-            self.append_log(f"＋ Added {len(urls)} link{'s' if len(urls) != 1 else ''} — they'll be done next.")
+            self.waiting_added += len(urls)
+            self.append_log(f"＋ Added {len(urls)} link{'s' if len(urls) != 1 else ''} — they start as soon as the "
+                            "current video is finished.")
+            self._show_status()
         else:
             self.queued_links.extend(urls)
             self.append_log(f"＋ Queued {len(urls)} link{'s' if len(urls) != 1 else ''} for after this job.")
@@ -816,6 +835,8 @@ class MainWindow(QMainWindow):
             self.copied.setText("")
         self.append_log(f"Transcripts go to: {cfg.transcripts_dir}" if cfg.save_files
                         else "Save files is off — transcripts will only show in the Transcripts tab.")
+        self._status_base = status
+        self._last_prog = time.time()
         self.status.setText(status)
         self.bar_all.setValue(0)
         self.bar_one.setValue(0)
@@ -828,22 +849,60 @@ class MainWindow(QMainWindow):
         self._update_buttons()
 
     def stop(self):
-        if self.worker is not None:
-            self.worker.stop_event.set()
-            self.status.setText("Stopping after the current step…")
+        if self.worker is None:
+            return
+        if self._stop_asked and time.time() - self._stop_asked > 8:
+            if QMessageBox.question(self, APP, "Force stop? The app restarts; everything already finished is kept.") \
+                    == QMessageBox.Yes:
+                self._collect()
+                self._save()
+                U.restart()
+                os._exit(0)
+            return
+        self.worker.stop_event.set()
+        self._stop_asked = time.time()
+        self.status.setText("Stopping after the current step…")
 
     def append_log(self, text):
         self.log_box.appendPlainText(text)
+        if text.startswith("＋ ") and "doing them next" in text:     # the run has picked up the added links
+            self.waiting_added = 0
+            self._show_status()
 
     def on_progress(self, i, n, name, frac):
         frac = min(max(frac, 0.0), 1.0)
         self.bar_all.setValue(int(1000 * (i + frac) / max(n, 1)))
         self.bar_one.setValue(int(1000 * frac))
-        if name:
-            self.status.setText(f"{min(i + 1, n)} / {n}   {name}")
+        self._last_prog = time.time()
+        if name and not self._stop_asked:
+            self._status_base = f"{min(i + 1, n)} / {n}   {name}"
+            self._show_status()
+
+    def _show_status(self, extra=""):
+        waiting = f"   ·   ⏳ {self.waiting_added} added link{'s' if self.waiting_added != 1 else ''} waiting" \
+            if self.waiting_added else ""
+        self.status.setText(self._status_base + extra + waiting)
+
+    def _heartbeat(self):
+        if self.worker is None:
+            return
+        if self._stop_asked:
+            waited = time.time() - self._stop_asked
+            if waited > 8:
+                self.stop_btn.setText("■ Force stop")
+                self.stop_btn.setToolTip("The current video won't let go. Force stop restarts the app;\n"
+                                         "everything already finished is kept.")
+            return
+        quiet = time.time() - self._last_prog
+        if quiet > 3:
+            self._show_status(f"   (still working… {int(quiet)}s)")
 
     def on_done(self, res):
         w, self.worker = self.worker, None
+        self._stop_asked = 0.0
+        self.waiting_added = 0
+        self.stop_btn.setText("■ Stop")
+        self.stop_btn.setToolTip("Stop after the current step. Finished videos are kept.")
         if w is not None:
             w.wait(2000)
         self.bar_one.setValue(0)

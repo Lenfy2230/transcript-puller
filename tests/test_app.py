@@ -81,3 +81,24 @@ def test_add_links_while_running(tmp_path, monkeypatch):
     assert w.results.count() == 6, [w.results.item(i).text() for i in range(w.results.count())]
     assert w.go.text().strip().startswith("⬇")
     w.close()
+
+
+def test_batched_off_by_default_and_waiting_counter(tmp_path, monkeypatch):
+    monkeypatch.setenv("TP_HOME", str(tmp_path / "cfg"))
+    w = A.MainWindow(A.load_settings())
+    assert w.batched.isChecked() is False and w._collect().batched is False
+
+    class FakeWorker:
+        mode = "links"
+
+        def __init__(self):
+            import queue
+            self.inbox = queue.Queue()
+    w.worker = FakeWorker()
+    w.links.setPlainText("https://www.tiktok.com/@a/video/1111111111111111111\nhttps://www.tiktok.com/@a/video/2222222222222222222")
+    w.start_links()
+    assert w.waiting_added == 2 and "2 added links waiting" in w.status.text()
+    w.append_log("＋ 2 link(s) added — doing them next.")
+    assert w.waiting_added == 0
+    w.worker = None
+    w.close()

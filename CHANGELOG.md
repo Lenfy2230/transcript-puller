@@ -1,5 +1,10 @@
 # Transcript Puller — what's new
 
+## 2.3.1
+- Fix: transcription could stall on some graphics cards (batched mode). Normal mode is back as the default; batched is now an opt-in under More options.
+- Shows "still working… Ns" so you can tell slow from stuck, and how many added links are waiting.
+- If a video won't stop, Stop turns into Force stop (restarts the app, keeps everything finished).
+
 ## 2.3.0
 - Add links while a run is going: the button becomes "+ Add to current run" and new links are done next.
 - With "Save files" off, the app still remembers which videos you've done (and their text), so they're never downloaded twice.

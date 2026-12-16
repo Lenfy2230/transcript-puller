@@ -286,7 +286,10 @@ class Whisper:
             raise
 
     def _batched(self):
-        """faster-whisper's batched pipeline transcribes several chunks at once (much faster, esp. on a GPU)."""
+        """faster-whisper's batched pipeline transcribes several chunks at once. Opt-in: on graphics cards with
+        little memory Windows can silently slow it to a crawl, so the normal mode is the default."""
+        if not getattr(self, "use_batch", False):
+            return None
         if getattr(self, "_batch", None) is None and not getattr(self, "_no_batch", False):
             try:
                 from faster_whisper import BatchedInferencePipeline
@@ -299,7 +302,7 @@ class Whisper:
         pipe = self._batched()
         if pipe is not None:
             try:
-                bs = 16 if self.device == "cuda" else 4
+                bs = 8 if self.device == "cuda" else 4
                 segs, info = pipe.transcribe(str(path), language=lang or None, vad_filter=True, batch_size=bs)
                 return self._collect(segs, info, on_progress, stop_event)
             except Stopped:
@@ -482,6 +485,7 @@ class Engine:
         if self.whisper is None:
             try:
                 self.whisper = Whisper(self.cfg.model, self.log)
+                self.whisper.use_batch = bool(getattr(self.cfg, "batched", False))
             except Exception as e:
                 self.whisper_error = f"{e.__class__.__name__}: {e}"[:150]
                 self.log(f"  Couldn't load Whisper — {self.whisper_error}. Videos without captions are skipped this run.")
@@ -509,6 +513,7 @@ class Engine:
                 segs = youtube_captions(yt_id, cfg.language)
                 source = "YouTube captions" if segs else None
         if not segs and media is not None:
+            self.log(f"  transcribing with Whisper {cfg.model}…")
             t0 = time.time()
             segs, lang = self.get_whisper().transcribe(
                 media, cfg.language, lambda pos, dur: on_frac(pos / dur if dur else 0), self.stop)
