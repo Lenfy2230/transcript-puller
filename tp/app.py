@@ -46,6 +46,7 @@ DEFAULTS = {
     "formats": ["srt", "txt"], "use_existing": True, "youtube": True, "overwrite": False, "recursive": True,
     "profiles": [], "last_update_check": 0, "geometry": None, "show_more": False,
     "save_files": True, "auto_copy": True, "last_app_check": 0, "batched": False,
+    "ocr_mode": "auto", "extras": True,
 }
 
 
@@ -210,6 +211,13 @@ prefer captions in that language.</li>
 <li><b>Sign-in</b> — leave on <b>None</b>. Only if TikTok refuses a profile or shows only some videos, pick the
 browser you're logged in to TikTok with (Firefox works best; Chrome's login often can't be read on Windows).
 Your login stays on your PC.</li>
+<li><b>On-screen text</b> — reads the text shown in the video, for creators who put their tips on screen instead of
+saying them. <i>When there's no speech</i> (default): only for videos with no talking, or where the audio is just
+a song. <i>Always</i>: every video (slower). <i>Off</i>: speech only.</li>
+<li><b>Description &amp; pinned comment</b> — also includes the video's description and the creator's pinned comment.
+Pinned comments on TikTok may need <b>Sign-in</b> set to your browser.</li>
+<li><b>Music check</b> (always on) — if the audio sounds like a song rather than someone talking, the lyrics aren't
+used as the transcript; you get the on-screen text instead, and the lyrics are kept at the bottom, labelled.</li>
 <li><b>Save .txt / .srt</b> — .txt is plain text; .srt has timestamps (opens in any video player or editor).</li>
 <li><b>Save files</b> — <i>on</i>: transcripts are saved in the Transcripts folder and count as done next time.
 <i>off</i>: nothing goes into your Transcripts folder — transcripts appear in the <b>Transcripts</b> tab for you to
@@ -527,6 +535,20 @@ class MainWindow(QMainWindow):
                               "folders, but the app still remembers what you've done so nothing is downloaded twice.")
         self.save_files.toggled.connect(self._save_toggled)
         g.addWidget(self.save_files, 1, 0)
+        g.addWidget(QLabel("On-screen text:"), 1, 1)
+        self.ocr = QComboBox()
+        for label, val in (("When there's no speech", "auto"), ("Always", "always"), ("Off", "off")):
+            self.ocr.addItem(label, val)
+        tip(self.ocr, "Reads the text shown in the video (many creators put their tips on screen instead of saying them).\n"
+                      "When there's no speech: only for videos with no talking, or where the audio is just a song.\n"
+                      "Always: for every video (slower — the video itself has to be downloaded).\n"
+                      "Off: speech only.")
+        g.addWidget(self.ocr, 1, 2, 1, 2)
+        self.extras = tip(QCheckBox("Description && pinned comment"),
+                          "Also include the video's description and the creator's pinned comment\n"
+                          "(where creators often put the code, links or the actual explanation).\n"
+                          "Pinned comments on TikTok may need Sign-in set to your browser.")
+        g.addWidget(self.extras, 1, 4, 1, 3)
         l3.addLayout(g)
 
         self.more_btn = QPushButton("▸ More options")
@@ -665,6 +687,8 @@ class MainWindow(QMainWindow):
         self.overwrite.setChecked(bool(s["overwrite"]))
         self.recursive.setChecked(bool(s["recursive"]))
         self.batched.setChecked(bool(s.get("batched", False)))
+        self.ocr.setCurrentIndex(max(0, self.ocr.findData(s.get("ocr_mode", "auto"))))
+        self.extras.setChecked(bool(s.get("extras", True)))
         self.save_files.setChecked(bool(s.get("save_files", True)))
         self.auto_copy.setChecked(bool(s.get("auto_copy", True)))
         self._save_toggled(self.save_files.isChecked())
@@ -688,6 +712,7 @@ class MainWindow(QMainWindow):
             "videos_dir": self.vdir.text().strip() or DEFAULTS["videos_dir"],
             "show_more": self.more.isVisible(), "save_files": self.save_files.isChecked(),
             "auto_copy": self.auto_copy.isChecked(), "batched": self.batched.isChecked(),
+            "ocr_mode": self.ocr.currentData(), "extras": self.extras.isChecked(),
         })
         self._save()
         return SimpleNamespace(transcripts_dir=s["transcripts_dir"], videos_dir=s["videos_dir"],
@@ -695,7 +720,7 @@ class MainWindow(QMainWindow):
                                formats=set(s["formats"]), use_existing=s["use_existing"], youtube=s["youtube"],
                                overwrite=s["overwrite"], recursive=s["recursive"], browser=s["browser"],
                                save_files=s["save_files"], history_dir=str(config_dir() / "history"),
-                               batched=s["batched"])
+                               batched=s["batched"], ocr_mode=s["ocr_mode"], extras=s["extras"])
 
     def _save(self):
         try:

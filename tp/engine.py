@@ -40,13 +40,14 @@ def fmt_ts(sec, sep=","):
     return f"{h:02}:{m:02}:{s:02}{sep}{ms:03}"
 
 
-def write_outputs(segments, base: Path, formats):
+def write_outputs(segments, base: Path, formats, txt_text=None):
     """segments: list of (start, end, text). base: path without extension."""
     base.parent.mkdir(parents=True, exist_ok=True)
     written = []
     if "txt" in formats:
         p = base.with_name(base.name + ".txt")
-        p.write_text("\n".join(t for _, _, t in segments if t) + "\n", encoding="utf-8")
+        body = txt_text if txt_text is not None else "\n".join(t for _, _, t in segments if t)
+        p.write_text(body.rstrip() + "\n", encoding="utf-8")
         written.append(p)
     if "srt" in formats:
         p = base.with_name(base.name + ".srt")
@@ -544,10 +545,66 @@ class Engine:
                    r.get("words", ""), "already transcribed — shown from earlier", existing=True)
         return True
 
-    def record(self, key, base: Path, segs, source, lang, info: dict, video_path: str, fallback_uploader=""):
-        words = 0 if source == "no speech" else sum(len(t.split()) for _, _, t in segs)
+    def enrich(self, media, info: dict, segs, source: str, description: str = "", pinned: str = ""):
+        """Combine speech with on-screen text, description and pinned comment; flag music.
+        Returns (text, source_label)."""
+        from . import extras as X
+        cfg = self.cfg
+        mode = getattr(cfg, "ocr_mode", "auto")
+        use_extras = getattr(cfg, "extras", True)
+        desc = X.clean_description(description) if use_extras else ""
+        if desc and X.same_as_title(desc, info.get("title", "")):
+            desc = ""
+        pin = (pinned or "").strip() if use_extras else ""
+        speech = "" if source == "no speech" else "\n".join(t for _, _, t in segs if t).strip()
+        music, why = False, []
+        if speech and source.startswith("Whisper"):
+            music, why = X.looks_like_music(segs, f"{info.get('title', '')} {description or ''}")
+            if music:
+                self.log(f"  ♪ sounds like music, not speech ({', '.join(why)}) — lyrics aren't used as the transcript")
+        ocr = []
+        if media is not None and mode != "off" and (mode == "always" or not speech or music):
+            if X.ocr_available():
+                self.log("  reading on-screen text…")
+                try:
+                    ocr = X.read_onscreen_text(media, info.get("uploader", ""), self.stop)
+                except Exception as e:
+                    self.log(f"  (couldn't read on-screen text: {str(e)[:120]})")
+            elif not getattr(self, "_ocr_warned", False):
+                self._ocr_warned = True
+                self.log("  (the on-screen text reader isn't installed — click Update, or run the installer again)")
+        sections, label = [], []
+        if speech and not music:
+            sections.append(("Speech", speech))
+            label.append(source)
+        if ocr:
+            sections.append(("On-screen text", "\n".join(ocr)))
+            label.append("on-screen text")
+        if desc:
+            sections.append(("Description", desc))
+            label.append("description")
+        if pin:
+            sections.append(("Pinned comment", pin))
+            label.append("pinned comment")
+        if music:
+            sections.append(("Audio — sounds like a song, not speech", speech))
+            label.insert(0, "♪ music")
+        if not sections:
+            return "(no speech or on-screen text found)", "nothing found" if source == "no speech" else source
+        if len(sections) == 1 and sections[0][0] == "Speech":
+            return speech, source                      # plain speech: same format as before
+        if music and len(sections) == 1:
+            label.append("no other text found")
+        text = "\n\n".join(f"[{h}]\n{b}" for h, b in sections)
+        return text, " + ".join(label)
+
+    def record(self, key, base: Path, segs, source, lang, info: dict, video_path: str, fallback_uploader="",
+               text=None):
         uploader = info.get("uploader") or fallback_uploader or "Unknown"
-        text = "\n".join(t for _, _, t in segs if t)
+        if text is None:
+            text = "\n".join(t for _, _, t in segs if t)
+        words = 0 if source in ("no speech", "nothing found") else \
+            len(re.sub(r"^\[[^\]]+\]$", "", text, flags=re.M).split())
         self._emit(info.get("title") or base.name.replace(OUT_TAG, ""), uploader, info.get("url", ""),
                    text, words, source)
         if not self.save:
@@ -567,7 +624,7 @@ class Engine:
             self.done += 1
             self.log(f"  ✓ {words} words — {source} (shown in the app, not saved to your folder)")
             return
-        files = write_outputs(segs, base, self.cfg.formats)
+        files = write_outputs(segs, base, self.cfg.formats, txt_text=text)
         self.index[key] = {
             "video": key, "transcript": str(files[0]), "source": source, "language": lang,
             "words": words, "date": time.strftime("%Y-%m-%d %H:%M"), "uploader": uploader,
@@ -624,7 +681,8 @@ def run_job(cfg, folder, log, progress, stop_event, on_result=None):
         log(f"[{i + 1}/{len(videos)}] {video.name}")
         try:
             segs, source, lang = eng.transcribe(video, info, lambda f, i=i, n=video.name: progress(i, len(videos), n, f))
-            eng.record(key, base, segs, source, lang, info, str(video), uploader)
+            text, source = eng.enrich(video, info, segs, source, info.get("description", ""))
+            eng.record(key, base, segs, source, lang, info, str(video), uploader, text=text)
         except Stopped:
             log("Stopped.")
             break
@@ -860,6 +918,12 @@ def download_job(cfg, urls, log, progress, stop_event, on_result=None, inbox=Non
                 return {"skip": key}
             subs = {kk: v for kk, v in {**(raw.get("automatic_captions") or {}), **(raw.get("subtitles") or {})}.items()
                     if kk != "live_chat" and v}
+            ocr_mode = getattr(cfg, "ocr_mode", "auto")
+            pinned = ""
+            if getattr(cfg, "extras", True):
+                from .extras import pinned_comment
+                with yt_dlp.YoutubeDL(opts0) as ydl:
+                    pinned = pinned_comment(ydl, raw, log)
             media = sidecar = None
             if keep:
                 opts = {**opts0, "format": "bestvideo*+bestaudio/best" if ff else "best",
@@ -883,12 +947,17 @@ def download_job(cfg, urls, log, progress, stop_event, on_result=None, inbox=Non
                         if sd.get("filepath") and Path(sd["filepath"]).exists():
                             sidecar = Path(sd["filepath"])
                             break
-                if sidecar is None:   # no captions → audio for Whisper (deleted afterwards)
-                    opts = {**opts0, "format": "bestaudio/best", "outtmpl": work_tmpl}
+                want_frames = ocr_mode == "always" or (ocr_mode == "auto" and sidecar is None)
+                if sidecar is None or ocr_mode == "always":
+                    # no captions → audio for Whisper; with on-screen text reading on, a small video instead
+                    fmt = ("best[height<=720][vcodec^=h264]/best[height<=720][vcodec!=none]/best"
+                           if want_frames else "bestaudio/best")
+                    opts = {**opts0, "format": fmt, "outtmpl": work_tmpl}
                     with yt_dlp.YoutubeDL(opts) as ydl:
                         res = ydl.process_ie_result(raw, download=True)
                     media = _downloaded_path(res, ydl)
-            return {"key": key, "raw": raw, "media": media, "sidecar": sidecar}
+            return {"key": key, "raw": raw, "media": media, "sidecar": sidecar,
+                    "description": raw.get("description") or "", "pinned": pinned}
 
         pool = ThreadPoolExecutor(max_workers=PARALLEL_DOWNLOADS)
         futures = {}
@@ -942,13 +1011,14 @@ def download_job(cfg, urls, log, progress, stop_event, on_result=None, inbox=Non
                     ii = i
                     segs, source, lang = eng.transcribe(media, info, lambda f: progress(ii, cur["n"], cur["name"], f),
                                                         sidecar=sidecar)
+                    text, source = eng.enrich(media, info, segs, source, r.get("description", ""), r.get("pinned", ""))
                     parts = [p for p in (date, _safe(info["uploader"], 40) if info["uploader"] else "",
                                          _safe(info["title"]) if info["title"] else "") if p]
                     stem = (media.stem if (keep and media is not None) else
                             " - ".join(parts + [f"({info['id']})"]) if parts else str(info["id"]))
                     base = account_dir(eng.out_root, info["uploader"] or "Unknown") / (stem + OUT_TAG)
                     eng.record(key, base, segs, source, lang, info, str(media) if (keep and media) else "",
-                               info["uploader"])
+                               info["uploader"], text=text)
                     done.add(key)
                 except Stopped:
                     log("Stopped.")

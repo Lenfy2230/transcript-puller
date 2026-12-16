@@ -4,3 +4,4 @@ av<19
 youtube-transcript-api>=1.0
 imageio-ffmpeg>=0.4
 yt-dlp
+rapidocr>=3.0

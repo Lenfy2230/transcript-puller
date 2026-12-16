@@ -1,5 +1,11 @@
 # Transcript Puller — what's new
 
+## 2.4.0
+- Reads on-screen text: for creators who put their tips on screen instead of saying them (Options → On-screen text).
+- Adds the video description and the creator's pinned comment (pinned comments on TikTok may need Sign-in).
+- Music check: when the audio is a song, the lyrics are no longer passed off as the transcript.
+- This update installs the on-screen text reader (about 100 MB), so it takes a few minutes.
+
 ## 2.3.1
 - Fix: transcription could stall on some graphics cards (batched mode). Normal mode is back as the default; batched is now an opt-in under More options.
 - Shows "still working… Ns" so you can tell slow from stuck, and how many added links are waiting.
