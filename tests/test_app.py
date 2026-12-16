@@ -102,3 +102,22 @@ def test_batched_off_by_default_and_waiting_counter(tmp_path, monkeypatch):
     assert w.waiting_added == 0
     w.worker = None
     w.close()
+
+
+def test_transcribe_again_button_only_for_done_videos(tmp_path, monkeypatch):
+    monkeypatch.setenv("TP_HOME", str(tmp_path / "cfg"))
+    w = A.MainWindow(A.load_settings())
+    w.show()
+    w.add_result({"title": "new one", "uploader": "a", "url": "https://x/1", "text": "hi", "words": 1,
+                  "source": "captions", "existing": False})
+    w.results.setCurrentRow(0)
+    assert not w.again_btn.isVisible()
+    w.add_result({"title": "old one", "uploader": "a", "url": "https://x/2", "text": "hey", "words": 1,
+                  "source": "already transcribed", "existing": True})
+    w.results.setCurrentRow(1)
+    assert w.again_btn.isVisible()
+    started = []
+    w.start = lambda mode, payload, status, fresh=True: started.append(payload)
+    w.again_btn.click()
+    assert started == [[A.E.FORCE_PREFIX + "https://x/2"]]
+    w.close()

@@ -1,5 +1,9 @@
 # Transcript Puller — what's new
 
+## 2.5.1
+- ↻ Transcribe again: a video you've done before shows its saved transcript instantly — this button redoes just that one.
+- Windows installer build fix.
+
 ## 2.5.0
 - One-click Windows installer (TranscriptPullerSetup.exe on the Releases page) — no Python needed.
 - "Use my graphics card" button: on PCs with an NVIDIA card, downloads the missing support files once so Whisper runs on the card.

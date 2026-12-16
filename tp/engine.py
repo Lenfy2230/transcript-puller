@@ -764,6 +764,24 @@ def expand_entries(ydl, result, log, depth=0):
         yield eu, (f"{e.get('ie_key')}:{e.get('id')}" if e.get("id") and e.get("ie_key") else offline_key(eu))
 
 
+FORCE_PREFIX = "again:"          # a link marked this way is transcribed again even if it was done before
+
+
+def _split_force(url_list, done, forced=None):
+    """Strip the 'again:' marker and forget those videos' done status for this run."""
+    out = []
+    for u in url_list:
+        if u.startswith(FORCE_PREFIX):
+            u = u[len(FORCE_PREFIX):]
+            k = offline_key(u)
+            done.discard(k)
+            done.discard(u)
+            if forced is not None:
+                forced.add(u)
+        out.append(u)
+    return out
+
+
 def _sub_lang_rank(key: str, lang: str):
     k = key.lower()
     for rank, want in enumerate(([lang] if lang else []) + ["en"]):
@@ -834,7 +852,7 @@ def download_job(cfg, urls, log, progress, stop_event, on_result=None, inbox=Non
     if getattr(cfg, "browser", "none") not in ("", "none", None):
         base_opts["cookiesfrombrowser"] = (cfg.browser,)
 
-    seen = set()
+    seen, forced = set(), set()
     flat_opts = {**base_opts, "extract_flat": "in_playlist", "progress_hooks": []}
 
     def resolve(url_list):
@@ -876,7 +894,7 @@ def download_job(cfg, urls, log, progress, stop_event, on_result=None, inbox=Non
                     log(f"{name}: {vids} videos on the profile")
                 elif r:
                     add(u, f"{r.get('extractor_key') or r.get('ie_key') or ''}:{r.get('id')}" if r.get("id") else None, True)
-        todo_ = [(u, k) for u, k in found if not (k and k in done)]
+        todo_ = [(u, k) for u, k in found if u in forced or not (k and k in done)]
         eng.skipped += len(found) - len(todo_)
         for u, k in found:
             if k and k in done and k in direct:
@@ -894,6 +912,7 @@ def download_job(cfg, urls, log, progress, stop_event, on_result=None, inbox=Non
         return got
 
     try:
+        urls = _split_force(urls, done, forced)
         todo = resolve(urls)
         cur["n"] = len(todo)
 
@@ -919,7 +938,7 @@ def download_job(cfg, urls, log, progress, stop_event, on_result=None, inbox=Non
             with yt_dlp.YoutubeDL(opts0) as ydl:
                 raw = ydl.extract_info(url, download=False, process=False)
             key = f"{raw.get('extractor_key') or raw.get('ie_key') or ''}:{raw.get('id')}" if raw.get("id") else (k or url)
-            if key in done:
+            if key in done and url not in forced:
                 return {"skip": key}
             subs = {kk: v for kk, v in {**(raw.get("automatic_captions") or {}), **(raw.get("subtitles") or {})}.items()
                     if kk != "live_chat" and v}
@@ -984,7 +1003,7 @@ def download_job(cfg, urls, log, progress, stop_event, on_result=None, inbox=Non
                 added = drain_inbox()
                 if added:                        # links added while running → do them next
                     log(f"＋ {len(added)} link(s) added — doing them next.")
-                    extra = resolve(added)
+                    extra = resolve(_split_force(added, done, forced))
                     cur["n"] += len(extra)
                     for item in reversed(make(extra)):
                         queue_.appendleft(item)

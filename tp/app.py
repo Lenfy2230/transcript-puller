@@ -260,7 +260,9 @@ run, each with its title and link on top. You can also select part of the text a
 <li><b>Copy when finished</b> copies the result to your clipboard automatically when a run ends — so for a
 single video you can just paste straight into Claude.</li>
 <li>If you paste a link to a video you've already transcribed, its saved transcript is shown right away
-(nothing is downloaded again).</li>
+(nothing is downloaded again). Want a fresh one anyway? Select it and click <b>↻ Transcribe again</b> — only that
+video is redone. (Whole profiles still skip what's done; to redo a whole profile use <i>More options → Redo videos
+already done</i>.)</li>
 <li><b>Log</b> tab: what the app is doing, step by step.</li>
 </ul>
 
@@ -670,6 +672,12 @@ class MainWindow(QMainWindow):
         self.copy_all_btn = tip(QPushButton("Copy all"),
                                 "Copy every transcript from this run, each with its title and link on top.")
         self.copy_all_btn.clicked.connect(self.copy_all)
+        self.again_btn = tip(QPushButton("↻ Transcribe again"),
+                             "This video was done before, so its saved transcript is shown.\n"
+                             "Click to download and transcribe it again from scratch (e.g. with on-screen text\n"
+                             "or a better speech model).")
+        self.again_btn.clicked.connect(self.transcribe_again)
+        self.again_btn.hide()
         self.auto_copy = tip(QCheckBox("Copy when finished"),
                              "When a run finishes, copy its transcript(s) to the clipboard automatically,\n"
                              "so you can paste straight away.")
@@ -678,6 +686,7 @@ class MainWindow(QMainWindow):
         self.copied.setObjectName("muted")
         rb.addWidget(self.copy_btn)
         rb.addWidget(self.copy_all_btn)
+        rb.addWidget(self.again_btn)
         rb.addWidget(self.auto_copy)
         rb.addWidget(self.copied, 1)
         tl.addLayout(rb)
@@ -988,7 +997,20 @@ class MainWindow(QMainWindow):
 
     def _show_result(self, row):
         if 0 <= row < len(self.result_data):
-            self.viewer.setPlainText(self.result_data[row]["text"])
+            r = self.result_data[row]
+            self.viewer.setPlainText(r["text"])
+            self.again_btn.setVisible(bool(r.get("existing") and r.get("url")))
+        else:
+            self.again_btn.hide()
+
+    def transcribe_again(self):
+        row = self.results.currentRow()
+        if not (0 <= row < len(self.result_data)) or not self.result_data[row].get("url"):
+            return
+        url = E.FORCE_PREFIX + self.result_data[row]["url"]
+        self.again_btn.hide()
+        if not self._add_to_running([url]):
+            self.start("links", [url], "Transcribing it again…", fresh=False)
 
     @staticmethod
     def _header(r):

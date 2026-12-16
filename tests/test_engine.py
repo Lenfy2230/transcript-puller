@@ -230,3 +230,20 @@ def test_unsaved_transcripts_are_remembered(home, tmp_path):
     r2 = E.download_job(c, [PAGE], lambda m: None, lambda *a: None, threading.Event(), got2.append)
     assert r2["new"] == 0 and r2["skipped"] == 1                       # not downloaded again
     assert got2 and got2[0]["existing"] and "This caption came from the web page" in got2[0]["text"]
+
+
+def test_transcribe_again_redoes_one_done_video(home):
+    c = cfg(home)
+    r1, _ = run(c, [PAGE])
+    assert r1["new"] == 1
+    r2, _ = run(c, [PAGE])
+    assert r2["new"] == 0 and r2["skipped"] == 1               # normally skipped
+    r3, logs = run(c, [E.FORCE_PREFIX + PAGE])
+    assert r3["new"] == 1 and r3["failed"] == 0, logs          # "Transcribe again" redoes it
+
+
+def test_transcribe_again_with_offline_key_link(home):
+    c = cfg(home)
+    done = {"TikTok:7433812345678901234"}
+    out = E._split_force([E.FORCE_PREFIX + "https://www.tiktok.com/@a/video/7433812345678901234"], done, set())
+    assert out == ["https://www.tiktok.com/@a/video/7433812345678901234"] and not done
