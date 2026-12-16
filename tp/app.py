@@ -1177,7 +1177,15 @@ class MainWindow(QMainWindow):
         self._collect()
         self.s["geometry"] = bytes(self.saveGeometry().toHex()).decode()
         self._save()
+        self._wait_background()
         e.accept()
+
+    def _wait_background(self):
+        """Let quick background checks (updates, graphics card) finish so closing never crashes."""
+        for name in ("app_checker", "gpu_worker", "updater", "updating"):
+            w = getattr(self, name, None)
+            if w is not None and w.isRunning():
+                w.wait(5000)
 
 
 def main():

@@ -1,5 +1,8 @@
 # Transcript Puller — what's new
 
+## 2.5.2
+- Fix: closing the app right after opening it could crash.
+
 ## 2.5.1
 - ↻ Transcribe again: a video you've done before shows its saved transcript instantly — this button redoes just that one.
 - Windows installer build fix.
