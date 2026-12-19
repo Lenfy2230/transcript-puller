@@ -937,6 +937,13 @@ def download_job(cfg, urls, log, progress, stop_event, on_result=None, inbox=Non
             vwork.mkdir(parents=True, exist_ok=True)
             with yt_dlp.YoutubeDL(opts0) as ydl:
                 raw = ydl.extract_info(url, download=False, process=False)
+                jar = list(ydl.cookiejar)   # TikTok ties the video link to cookies set while reading the page
+
+            def YDL(o):
+                y = yt_dlp.YoutubeDL(o)
+                for c in jar:
+                    y.cookiejar.set_cookie(c)
+                return y
             key = f"{raw.get('extractor_key') or raw.get('ie_key') or ''}:{raw.get('id')}" if raw.get("id") else (k or url)
             if key in done and url not in forced:
                 return {"skip": key}
@@ -946,7 +953,7 @@ def download_job(cfg, urls, log, progress, stop_event, on_result=None, inbox=Non
             pinned = ""
             if getattr(cfg, "extras", True):
                 from .extras import pinned_comment
-                with yt_dlp.YoutubeDL(opts0) as ydl:
+                with YDL(opts0) as ydl:
                     pinned = pinned_comment(ydl, raw, log)
             media = sidecar = None
             if keep:
@@ -955,7 +962,7 @@ def download_job(cfg, urls, log, progress, stop_event, on_result=None, inbox=Non
                         "writeinfojson": True, "writedescription": True,
                         "outtmpl": {"default": str(videos_root / "%(uploader)s" /
                                                    "%(upload_date)s - %(uploader)s - %(title).50s (%(id)s).%(ext)s")}}
-                with yt_dlp.YoutubeDL(opts) as ydl:
+                with YDL(opts) as ydl:
                     res = ydl.process_ie_result(raw, download=True)
                 media = _downloaded_path(res, ydl)
             else:
@@ -965,7 +972,7 @@ def download_job(cfg, urls, log, progress, stop_event, on_result=None, inbox=Non
                     opts = {**opts0, "skip_download": True, "writesubtitles": True, "writeautomaticsub": True,
                             "subtitleslangs": [re.escape(best)], "subtitlesformat": "vtt/srt/best",
                             "outtmpl": work_tmpl}
-                    with yt_dlp.YoutubeDL(opts) as ydl:
+                    with YDL(opts) as ydl:
                         res = ydl.process_ie_result(raw, download=True)
                     for sd in (res.get("requested_subtitles") or {}).values():
                         if sd.get("filepath") and Path(sd["filepath"]).exists():
@@ -977,7 +984,7 @@ def download_job(cfg, urls, log, progress, stop_event, on_result=None, inbox=Non
                     fmt = ("best[height<=720][vcodec^=h264]/best[height<=720][vcodec!=none]/best"
                            if want_frames else "bestaudio/best")
                     opts = {**opts0, "format": fmt, "outtmpl": work_tmpl}
-                    with yt_dlp.YoutubeDL(opts) as ydl:
+                    with YDL(opts) as ydl:
                         res = ydl.process_ie_result(raw, download=True)
                     media = _downloaded_path(res, ydl)
             return {"key": key, "raw": raw, "media": media, "sidecar": sidecar,

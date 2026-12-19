@@ -1,5 +1,8 @@
 # Transcript Puller — what's new
 
+## 2.5.3
+- Fix: TikTok videos failing with "HTTP Error 403: Forbidden". TikTok now ties each video link to cookies set while reading the page; the download step now reuses them.
+
 ## 2.5.2
 - Fix: closing the app right after opening it could crash.
 
